@@ -8,6 +8,10 @@ A full-stack web app for running a music studio: instrument rentals with QR chec
 ![Express](https://img.shields.io/badge/Express-5-000000?logo=express&logoColor=white)
 ![MongoDB](https://img.shields.io/badge/MongoDB-Atlas-47A248?logo=mongodb&logoColor=white)
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?logo=tailwindcss&logoColor=white)
+![Google Cloud](https://img.shields.io/badge/Google_Cloud-GKE-4285F4?logo=googlecloud&logoColor=white)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-1.36-326CE5?logo=kubernetes&logoColor=white)
+![Terraform](https://img.shields.io/badge/Terraform-1.16-844FBA?logo=terraform&logoColor=white)
+![GitHub Actions](https://img.shields.io/badge/CI%2FCD-GitHub_Actions-2088FF?logo=githubactions&logoColor=white)
 
 ## Live demo
 
@@ -20,6 +24,8 @@ Click **Explore the demo** on the sign-in page, or sign in with:
 | `demo` | `Demo1234` | Read-only: open every page and form; changes aren't saved |
 
 The demo runs on free hosting, so the first visit after a quiet period can take up to a minute while the server wakes up.
+
+The same app also runs on **Google Kubernetes Engine** at **https://gke.elvistudio.dpdns.org**. That environment is a cloud showcase and may be paused to save cost; see [Running on Google Cloud](#running-on-google-cloud-gke).
 
 ## Screenshots
 
@@ -85,8 +91,12 @@ The demo runs on free hosting, so the first visit after a quiet period can take 
 | Backend | Node.js 24, Express 5, TypeScript, Mongoose 9, Zod, Pino (structured logs), node-cron, Helmet, express-rate-limit |
 | Database | MongoDB Atlas (replica set, for multi-document transactions) |
 | Notifications | AWS SNS (SMS) and SES (email) |
-| Testing | Vitest, Supertest, mongodb-memory-server |
+| Testing | Vitest (with a coverage gate), Supertest, mongodb-memory-server |
 | Hosting | Vercel (website), Render (API), MongoDB Atlas (database), DigitalPlat (domain) |
+| Containers & platform | Docker (multi-stage, non-root), Google Kubernetes Engine, Kustomize, Helm, External Secrets Operator |
+| Infrastructure as code | Terraform (Google provider), GCS remote state |
+| CI/CD | GitHub Actions, Workload Identity Federation, cosign, Trivy, Checkov, gitleaks, hadolint, kubeconform, Dependabot |
+| Observability | Prometheus, Grafana, Alertmanager (kube-prometheus-stack), prom-client |
 
 ## Architecture
 
@@ -99,6 +109,46 @@ flowchart LR
 ```
 
 The website and API are on sub-domains of the same domain, so the `httpOnly`, `SameSite=Strict` session cookie works without exposing the token to JavaScript.
+
+### Running on Google Cloud (GKE)
+
+```mermaid
+flowchart LR
+    U[Browser] -->|"HTTPS<br/>gke.elvistudio.dpdns.org"| LB["Google Cloud<br/>HTTPS load balancer<br/>managed TLS certificate"]
+
+    subgraph GCP["Google Cloud project · asia-south1"]
+        subgraph GKE["Private GKE cluster · spot nodes"]
+            subgraph PROD["namespace elvi-prod"]
+                WEB["elvi-web<br/>nginx + React"]
+                API["elvi-api<br/>Express"]
+                JOBS["CronJobs<br/>overdue · reminders"]
+            end
+            STG["namespace elvi-staging"]
+            MON["Prometheus · Grafana<br/>Alertmanager"]
+            ESO["External Secrets"]
+        end
+        NAT["Cloud NAT<br/>one static egress IP"]
+        SM["Secret Manager"]
+        AR["Artifact Registry"]
+    end
+
+    LB -->|"/"| WEB
+    LB -->|"/api"| API
+    MON -.->|scrape metrics| API
+    API --> NAT
+    JOBS --> NAT
+    NAT --> M[("MongoDB Atlas")]
+    ESO -->|Workload Identity| SM
+    GH["GitHub Actions"] -->|"OIDC, no keys<br/>signed images"| AR
+    GH -->|"deploy by digest"| GKE
+    AR --> GKE
+```
+
+- **The same code, in containers:** the API and website run as two Docker images. The pods run as non-root on read-only filesystems, with all Linux capabilities dropped.
+- **Private by default:** the nodes have no public IPs. All outbound traffic leaves through one static NAT IP, so the MongoDB Atlas allow-list needs just one entry for the cluster. Network policies deny everything not explicitly allowed.
+- **No stored cloud keys:** GitHub Actions signs in to Google Cloud with short-lived OIDC tokens. The pods read their secrets from Secret Manager through Workload Identity, so no passwords are kept in Git, images or Terraform state.
+- **Scheduled jobs as Kubernetes CronJobs:** overdue checks and reminders run exactly once per schedule, however many API replicas there are.
+- **Measured:** the API exports Prometheus metrics. Grafana shows the SLOs (99.5% of requests succeed, 95% complete within 300 ms), and burn-rate alerts fire when the error budget is being used up too fast.
 
 ## Security highlights
 
@@ -140,6 +190,7 @@ Data resets whenever the API restarts, and no SMS or email is sent.
 | backend | `npm run dev` | API with auto-reload |
 | backend | `npm run dev:demo` | API with an in-memory database and sample data |
 | backend | `npm test` | Integration tests |
+| backend | `npm run test:coverage` | Tests with the coverage gate used in CI |
 | backend | `npm run build` / `npm start` | Production build / run |
 | backend | `npm run seed` | Create the first admin account |
 | backend | `npm run seed:sample` | Add the sample dataset and the read-only `demo` account (runs once; never changes existing data) |
@@ -163,8 +214,16 @@ frontend/src/
   components/            UI kit, data table, layout (sidebar, tab bar, command palette)
   features/<area>/       pages and dialogs
 docs/screenshots/        README images
+docs/gke.md              Google Cloud architecture, costs, setup and runbook
 render.yaml              Render deployment blueprint
 frontend/vercel.json     Vercel routing and security headers
+backend/Dockerfile,
+frontend/Dockerfile      container images (frontend served by nginx)
+infra/gcp/               Terraform: network, GKE, IAM, registry, secrets, budget
+deploy/k8s/              Kustomize manifests (base + staging and prod overlays)
+deploy/platform/         External Secrets, Prometheus, Grafana, alerts, dashboard
+deploy/scripts/          render, deploy, smoke test and roll back
+.github/workflows/       CI/CD pipeline
 ```
 
 ## Deployment
@@ -178,15 +237,26 @@ frontend/vercel.json     Vercel routing and security headers
 
 Pushing to `main` redeploys both the website and the API automatically. Health checks: `GET /healthz` (process up) and `GET /readyz` (database connected).
 
-### Containerised on Google Kubernetes Engine
+### Google Cloud deployment pipeline
 
-The same app also runs as two hardened containers on GKE:
+Every pull request and every push to `main` runs the same checks in GitHub Actions:
 
-- **Infrastructure:** Terraform builds a private cluster on spot nodes, with Cloud NAT, Cloud Armor and Artifact Registry. Secrets live in Secret Manager.
-- **Pipeline:** GitHub Actions runs security and quality gates, then pushes cosign-signed images and deploys to staging, then to production after approval. A failed rollout rolls back automatically.
-- **Monitoring:** Prometheus and Grafana track SLOs, with burn-rate alerts.
+| Check | Fails the build when |
+|---|---|
+| gitleaks | a secret is committed |
+| Backend | `npm audit` finds a high or critical advisory, types fail, a test fails, or coverage drops below the gate |
+| Frontend | `npm audit` (high or critical), lint, types or the build fails |
+| Infrastructure | `terraform fmt`/`validate`, Kubernetes schema validation (kubeconform), Checkov policies, hadolint, shellcheck or actionlint fail |
+| Trivy | an image has a fixable HIGH or CRITICAL vulnerability |
 
-Architecture, costs, setup and runbook are in [docs/gke.md](docs/gke.md).
+On `main` the pipeline then:
+1. **Pushes the images** with an SBOM and build provenance attached, and **signs them** with cosign.
+2. **Deploys to staging automatically.** It first checks the signatures, then applies the manifests, waits for the rollout and runs a smoke test. **If anything fails, it rolls back automatically.**
+3. **Deploys the same signed images to production** after a reviewer approves the `prod` environment.
+
+Images are deployed by digest, and every action and base image is pinned. Dependabot proposes weekly updates, and each update has to pass the same checks.
+
+Terraform (`infra/gcp`) creates the network, the cluster, the registry, the secrets, the CI identities and a budget alert. Architecture, costs, setup and the runbook are in [docs/gke.md](docs/gke.md).
 
 ## Roadmap
 
@@ -195,7 +265,8 @@ Architecture, costs, setup and runbook are in [docs/gke.md](docs/gke.md).
 - A studio calendar view and hourly room rates
 - An audit log of payment, fee and role changes
 - Two-factor sign-in for admins
-- Automated CI checks and browser end-to-end tests
+- Browser end-to-end tests in the pipeline
+- GitOps deployment with Argo CD, and canary releases
 - Payment links, WhatsApp reminders and an installable phone app
 
 ## Author
