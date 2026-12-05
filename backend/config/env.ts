@@ -25,6 +25,8 @@ const EnvSchema = z.object({
     TRUST_PROXY: z.string().default('false'),
     RATE_LIMIT_MAX: z.coerce.number().int().positive().default(1000),
 
+    METRICS_PORT: z.coerce.number().int().min(0).max(65535).default(0),
+
     LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 
     APP_TIMEZONE: z.string().default('Asia/Colombo'),

@@ -1,11 +1,12 @@
 import path from 'node:path';
 import fs from 'node:fs';
-import express, { Express } from 'express';
+import express, { Express, Router } from 'express';
 import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import { env } from './config/env';
 import { isDbReady } from './config/db';
 import { httpLogger } from './utils/logger';
+import { metricsMiddleware, routeBase } from './utils/metrics';
 import {
     apiLimiter, corsMiddleware, parseTrustProxy, permissionsPolicy, rejectMongoOperators,
     requireAjaxHeader, securityHeaders,
@@ -28,6 +29,7 @@ export const createApp = (): Express => {
     app.disable('x-powered-by');
     app.set('trust proxy', parseTrustProxy(env.TRUST_PROXY));
     app.use(httpLogger);
+    app.use(metricsMiddleware);
     app.use(securityHeaders);
     app.use(permissionsPolicy);
     app.use(compression());
@@ -47,15 +49,18 @@ export const createApp = (): Express => {
     api.use(requireAjaxHeader);
     api.use(rejectMongoOperators);
 
-    api.use('/auth', authRoutes);
-    api.use('/users', userRoutes);
-    api.use('/customers', customerRoutes);
-    api.use('/inventory', inventoryRoutes);
-    api.use('/rentals', rentalRoutes);
-    api.use('/studio-rentals', studioRentalRoutes);
-    api.use('/invoices', invoiceRoutes);
-    api.use('/stats', statsRoutes);
-    api.use('/cron', cronRoutes);
+    const routers: [string, Router][] = [
+        ['/auth', authRoutes],
+        ['/users', userRoutes],
+        ['/customers', customerRoutes],
+        ['/inventory', inventoryRoutes],
+        ['/rentals', rentalRoutes],
+        ['/studio-rentals', studioRentalRoutes],
+        ['/invoices', invoiceRoutes],
+        ['/stats', statsRoutes],
+        ['/cron', cronRoutes],
+    ];
+    for (const [path, router] of routers) api.use(path, routeBase(`/api${path}`), router);
     api.use(notFoundHandler);
 
     app.use('/api', api);

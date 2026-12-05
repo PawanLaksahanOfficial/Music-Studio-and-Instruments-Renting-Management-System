@@ -4,6 +4,7 @@ import { connectDB, disconnectDB } from './config/db';
 import { createApp } from './app';
 import { initCronJobs } from './utils/cronJobs';
 import { logger } from './utils/logger';
+import { startMetricsServer } from './utils/metrics';
 
 process.on('unhandledRejection', reason => {
     logger.error({ err: reason }, 'Unhandled promise rejection');
@@ -23,6 +24,7 @@ const start = async () => {
     });
 
     const stopCron = env.CRON_ENABLED ? initCronJobs() : () => undefined;
+    const stopMetrics = env.METRICS_PORT > 0 ? startMetricsServer(env.METRICS_PORT) : async () => undefined;
 
     let shuttingDown = false;
     const shutdown = (signal: string) => {
@@ -36,6 +38,7 @@ const start = async () => {
         forceExit.unref();
 
         server.close(async () => {
+            await stopMetrics();
             await disconnectDB().catch(err => logger.error({ err }, 'Error closing MongoDB connection'));
             logger.info('Shutdown complete');
             process.exit(0);

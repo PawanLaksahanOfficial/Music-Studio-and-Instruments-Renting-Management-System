@@ -1,0 +1,124 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: elvi-slo
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: elvi
+spec:
+  groups:
+    - name: elvi-sli.rules
+      interval: 30s
+      rules:
+        - record: elvi:http_requests:rate5m
+          expr: sum by (namespace) (rate(http_server_requests_total{job="elvi-api"}[5m]))
+        - record: elvi:http_errors:ratio_rate5m
+          expr: |
+            sum by (namespace) (rate(http_server_requests_total{job="elvi-api", status_code=~"5.."}[5m]))
+            / sum by (namespace) (rate(http_server_requests_total{job="elvi-api"}[5m]))
+        - record: elvi:http_errors:ratio_rate30m
+          expr: |
+            sum by (namespace) (rate(http_server_requests_total{job="elvi-api", status_code=~"5.."}[30m]))
+            / sum by (namespace) (rate(http_server_requests_total{job="elvi-api"}[30m]))
+        - record: elvi:http_errors:ratio_rate1h
+          expr: |
+            sum by (namespace) (rate(http_server_requests_total{job="elvi-api", status_code=~"5.."}[1h]))
+            / sum by (namespace) (rate(http_server_requests_total{job="elvi-api"}[1h]))
+        - record: elvi:http_errors:ratio_rate6h
+          expr: |
+            sum by (namespace) (rate(http_server_requests_total{job="elvi-api", status_code=~"5.."}[6h]))
+            / sum by (namespace) (rate(http_server_requests_total{job="elvi-api"}[6h]))
+        - record: elvi:http_latency:p95_5m
+          expr: |
+            histogram_quantile(0.95,
+              sum by (le, namespace) (rate(http_server_request_duration_seconds_bucket{job="elvi-api"}[5m])))
+
+    - name: elvi-slo.alerts
+      rules:
+        - alert: ElviErrorBudgetFastBurn
+          expr: |
+            elvi:http_errors:ratio_rate1h > (14.4 * 0.005)
+            and elvi:http_errors:ratio_rate5m > (14.4 * 0.005)
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "ELVI API in {{ $labels.namespace }} is burning its error budget fast"
+            description: "{{ $value | humanizePercentage }} of requests are failing (5xx). Check recent deploys first; roll back with `kubectl -n {{ $labels.namespace }} rollout undo deployment/elvi-api`."
+            runbook_url: https://github.com/PawanLaksahanOfficial/Music-Studio-and-Instruments-Renting-Management-System/blob/main/docs/gke.md#runbook
+        - alert: ElviErrorBudgetSlowBurn
+          expr: |
+            elvi:http_errors:ratio_rate6h > (6 * 0.005)
+            and elvi:http_errors:ratio_rate30m > (6 * 0.005)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "ELVI API in {{ $labels.namespace }} is steadily burning its error budget"
+            description: "{{ $value | humanizePercentage }} of requests failed over 30 minutes."
+            runbook_url: https://github.com/PawanLaksahanOfficial/Music-Studio-and-Instruments-Renting-Management-System/blob/main/docs/gke.md#runbook
+        - alert: ElviHighLatency
+          expr: |
+            elvi:http_latency:p95_5m > 0.3
+            and on (namespace) elvi:http_requests:rate5m > 0.1
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "ELVI API p95 latency in {{ $labels.namespace }} is above 300 ms"
+            description: "p95 is {{ $value | humanizeDuration }}. Check MongoDB (Atlas metrics), pod CPU throttling and the HPA."
+
+    - name: elvi-health.alerts
+      rules:
+        - alert: ElviApiTargetDown
+          expr: up{job="elvi-api"} == 0
+          for: 3m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Prometheus can't scrape ELVI API pod {{ $labels.pod }} in {{ $labels.namespace }}"
+        - alert: ElviProductionApiMissing
+          expr: absent(up{job="elvi-api", namespace="elvi-prod"})
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "No ELVI API pods are running in production"
+        - alert: ElviDatabaseDown
+          expr: max by (namespace) (elvi_database_up{job="elvi-api"}) == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "ELVI API in {{ $labels.namespace }} has lost its MongoDB connection"
+            description: "Check MongoDB Atlas status, the Atlas IP allow-list (Cloud NAT IP) and the MONGO_URI secret."
+        - alert: ElviPodCrashLooping
+          expr: increase(kube_pod_container_status_restarts_total{namespace=~"elvi-.*"}[15m]) > 3
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.namespace }}/{{ $labels.pod }} restarted {{ $value | humanize }} times in 15 minutes"
+        - alert: ElviApiAtMaxReplicas
+          expr: |
+            kube_horizontalpodautoscaler_status_current_replicas{namespace=~"elvi-.*"}
+            >= on (namespace, horizontalpodautoscaler) kube_horizontalpodautoscaler_spec_max_replicas{namespace=~"elvi-.*"}
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.namespace }} API has been at its replica limit for 15 minutes"
+            description: "Raise maxReplicas or node capacity, or find what is using the CPU."
+        - alert: ElviCronJobFailed
+          expr: kube_job_status_failed{namespace=~"elvi-.*", job_name=~"elvi-.*"} > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: "Scheduled job {{ $labels.namespace }}/{{ $labels.job_name }} failed"
+            description: "Logs: kubectl -n {{ $labels.namespace }} logs job/{{ $labels.job_name }}"
+        - alert: ElviOverdueJobNotRunning
+          expr: time() - kube_cronjob_status_last_successful_time{namespace="elvi-prod", cronjob="elvi-mark-overdue"} > 3 * 3600
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The hourly overdue-rentals job hasn't succeeded for over 3 hours"

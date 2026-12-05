@@ -1,0 +1,10 @@
+project_id = "elvi-gke-123456"
+
+master_authorized_cidrs = []
+
+billing_account_id = "XXXXXX-XXXXXX-XXXXXX"
+monthly_budget = 70
+
+enable_cloud_armor = true
+
+waf_preview = true
