@@ -25,7 +25,7 @@ Click **Explore the demo** on the sign-in page, or sign in with:
 
 The demo runs on free hosting, so the first visit after a quiet period can take up to a minute while the server wakes up.
 
-The same app also runs on **Google Kubernetes Engine** at **https://gke.elvistudio.dpdns.org**. That environment is a cloud showcase and may be paused to save cost; see [Running on Google Cloud](#running-on-google-cloud-gke).
+The same app also runs on **Google Kubernetes Engine** at **https://gke.elvistudio.dpdns.org**, with the same **Explore the demo** button and `demo` account. That environment is a cloud showcase and may be paused to save cost; see [Running on Google Cloud](#running-on-google-cloud-gke).
 
 ## Screenshots
 

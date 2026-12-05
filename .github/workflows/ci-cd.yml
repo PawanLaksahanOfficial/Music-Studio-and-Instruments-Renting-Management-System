@@ -183,6 +183,9 @@ jobs:
         with:
           context: frontend
           load: true
+          build-args: |
+            VITE_DEMO_USERNAME=${{ vars.DEMO_USERNAME || 'demo' }}
+            VITE_DEMO_PASSWORD=${{ vars.DEMO_PASSWORD || 'Demo1234' }}
           tags: elvi-web:scan
           cache-from: type=gha,scope=web
           cache-to: type=gha,scope=web,mode=max
@@ -232,6 +235,9 @@ jobs:
         with:
           context: frontend
           push: true
+          build-args: |
+            VITE_DEMO_USERNAME=${{ vars.DEMO_USERNAME || 'demo' }}
+            VITE_DEMO_PASSWORD=${{ vars.DEMO_PASSWORD || 'Demo1234' }}
           tags: ${{ env.REGISTRY }}/web:${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha,scope=web
           sbom: true

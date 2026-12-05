@@ -8,6 +8,8 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY . .
+# hadolint ignore=DL3064
+ARG VITE_DEMO_USERNAME="" VITE_DEMO_PASSWORD=""
 RUN npm run build
 
 FROM ${NGINX_IMAGE} AS runtime
