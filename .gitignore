@@ -12,6 +12,17 @@ coverage/
 .env.*
 !.env.example
 
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+crash.log
+terraform.tfvars
+*.auto.tfvars
+backend.hcl
+!*.example
+
 # Logs
 logs/
 *.log

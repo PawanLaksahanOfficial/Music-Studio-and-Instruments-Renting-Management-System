@@ -1,0 +1,81 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: elvi
+  annotations:
+    kubernetes.io/ingress.class: gce
+    kubernetes.io/ingress.global-static-ip-name: elvi-prod-ip
+    networking.gke.io/managed-certificates: elvi-cert
+    networking.gke.io/v1beta1.FrontendConfig: elvi-frontend
+spec:
+  rules:
+    - host: ${PROD_DOMAIN}
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: elvi-api
+                port:
+                  number: 80
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: elvi-web
+                port:
+                  number: 80
+---
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: elvi-cert
+spec:
+  domains:
+    - ${PROD_DOMAIN}
+---
+apiVersion: networking.gke.io/v1beta1
+kind: FrontendConfig
+metadata:
+  name: elvi-frontend
+spec:
+  redirectToHttps:
+    enabled: true
+    responseCodeName: MOVED_PERMANENTLY_DEFAULT
+  sslPolicy: elvi-ssl-policy
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: elvi-api
+spec:
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 8080
+    checkIntervalSec: 10
+    timeoutSec: 3
+  timeoutSec: 30
+  connectionDraining:
+    drainingTimeoutSec: 30
+  logging:
+    enable: true
+    sampleRate: 0.5
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: elvi-web
+spec:
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 8080
+    checkIntervalSec: 10
+    timeoutSec: 3
+  connectionDraining:
+    drainingTimeoutSec: 30
+  logging:
+    enable: true
+    sampleRate: 0.1

@@ -1,0 +1,33 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - serviceaccounts.yaml
+  - secrets.yaml
+  - api.yaml
+  - web.yaml
+  - cronjobs.yaml
+  - networkpolicies.yaml
+  - servicemonitor.yaml
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: elvi
+      app.kubernetes.io/managed-by: kustomize
+    includeSelectors: false
+
+configMapGenerator:
+  - name: elvi-api-config
+    literals:
+      - NODE_ENV=production
+      - PORT=8080
+      - METRICS_PORT=9464
+      - TRUST_PROXY=2
+      - CRON_ENABLED=false
+      - SERVE_CLIENT=false
+      - LOG_LEVEL=info
+      - APP_TIMEZONE=Asia/Colombo
+      - DEFAULT_COUNTRY_CODE=94
+      - RATE_LIMIT_MAX=1000
+      - CORS_ORIGINS=http://localhost:5173
+      - AWS_REGION=us-east-1

@@ -1,0 +1,290 @@
+name: CI/CD
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NODE_VERSION: "24"
+  TERRAFORM_VERSION: "1.16.6"
+  GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+  HADOLINT_IMAGE: hadolint/hadolint:v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d
+  CHECKOV_IMAGE: bridgecrew/checkov:3.4.14@sha256:3f1d4443b31f76a125764803a786f1370a0fe84627d531e8890b7b5d35f73511
+  SHELLCHECK_IMAGE: koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
+  TRIVY_IMAGE: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+  ACTIONLINT_IMAGE: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+
+jobs:
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: gitleaks
+        run: docker run --rm -v "$PWD:/repo:ro" "$GITLEAKS_IMAGE" dir /repo --redact --no-banner --exit-code 1
+
+  backend:
+    name: Backend (types, tests, coverage, audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - name: Dependency audit (production, high and critical)
+        run: npm audit --omit=dev --audit-level=high
+      - run: npm run typecheck
+      - name: Tests with coverage gate
+        run: npm run test:coverage
+      - run: npm run build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: backend-coverage
+          path: backend/coverage/lcov.info
+          retention-days: 7
+          if-no-files-found: ignore
+
+  frontend:
+    name: Frontend (lint, types, build, audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: Dependency audit (production, high and critical)
+        run: npm audit --omit=dev --audit-level=high
+      - run: npm run lint
+      - run: npm run build
+
+  infrastructure:
+    name: Terraform, manifests, Dockerfiles, scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff infra
+      - name: terraform validate
+        working-directory: infra/gcp
+        run: |
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform validate
+
+      - name: Render and validate manifests
+        run: deploy/scripts/validate-manifests.sh "$RUNNER_TEMP/rendered"
+
+      - name: Platform charts render with our values
+        run: |
+          helm repo add external-secrets https://charts.external-secrets.io
+          helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+          helm template eso external-secrets/external-secrets --version 2.15.0 \
+            -n external-secrets -f deploy/platform/values/external-secrets.yaml > /dev/null
+          helm template kps prometheus-community/kube-prometheus-stack --version 94.5.0 \
+            -n monitoring -f deploy/platform/values/kube-prometheus-stack.yaml > /dev/null
+          python3 -m json.tool deploy/platform/monitoring/elvi-dashboard.json > /dev/null
+
+      - name: Checkov
+        run: |
+          docker run --rm -v "$PWD/infra/gcp:/tf:ro" -v "$RUNNER_TEMP/rendered:/k8s:ro" \
+            "$CHECKOV_IMAGE" -d /tf -d /k8s --framework terraform kubernetes \
+            --compact --quiet --skip-download
+
+      - name: hadolint
+        run: |
+          for f in backend/Dockerfile frontend/Dockerfile; do
+            echo "--- $f"
+            docker run --rm -i "$HADOLINT_IMAGE" hadolint --failure-threshold warning - < "$f"
+          done
+
+      - name: shellcheck
+        run: |
+          docker run --rm -v "$PWD:/mnt:ro" -w /mnt "$SHELLCHECK_IMAGE" \
+            deploy/scripts/*.sh deploy/platform/install.sh infra/gcp/*.sh
+
+      - name: actionlint (these workflows)
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$ACTIONLINT_IMAGE" -no-color -oneline
+
+  images:
+    name: Images (build, scan, push, sign)
+    needs: [secret-scan, backend, frontend, infrastructure]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.GCP_WIF_PROVIDER != '' }}
+      REGISTRY: ${{ vars.GAR_REPOSITORY }}
+    outputs:
+      api_image: ${{ steps.refs.outputs.api_image }}
+      web_image: ${{ steps.refs.outputs.web_image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build api (for scanning)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: backend
+          load: true
+          tags: elvi-api:scan
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,scope=api,mode=max
+      - name: Build web (for scanning)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: frontend
+          load: true
+          tags: elvi-web:scan
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max
+
+      - name: Trivy image scan
+        run: |
+          for image in elvi-api:scan elvi-web:scan; do
+            echo "--- $image"
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro \
+              -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" "$TRIVY_IMAGE" image \
+              --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress "$image"
+          done
+
+      - name: Authenticate to Google Cloud (image pusher)
+        if: env.PUBLISH == 'true'
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_PUSHER_SA }}
+          token_format: access_token
+          access_token_lifetime: 900s
+
+      - name: Log in to Artifact Registry
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ vars.GCP_REGION }}-docker.pkg.dev
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+
+      - name: Push api
+        if: env.PUBLISH == 'true'
+        id: push_api
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: backend
+          push: true
+          tags: ${{ env.REGISTRY }}/api:${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          cache-from: type=gha,scope=api
+          sbom: true
+          provenance: mode=max
+      - name: Push web
+        if: env.PUBLISH == 'true'
+        id: push_web
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: frontend
+          push: true
+          tags: ${{ env.REGISTRY }}/web:${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          cache-from: type=gha,scope=web
+          sbom: true
+          provenance: mode=max
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: env.PUBLISH == 'true'
+
+      - name: Sign images (keyless)
+        if: env.PUBLISH == 'true'
+        id: refs
+        env:
+          API_IMAGE: ${{ env.REGISTRY }}/api@${{ steps.push_api.outputs.digest }}
+          WEB_IMAGE: ${{ env.REGISTRY }}/web@${{ steps.push_web.outputs.digest }}
+          IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/ci-cd.yml@refs/heads/main
+        run: |
+          for image in "$API_IMAGE" "$WEB_IMAGE"; do
+            if cosign verify "$image" --certificate-identity "$IDENTITY" \
+                 --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null 2>&1; then
+              echo "already signed: $image"
+            else
+              cosign sign --yes "$image"
+            fi
+          done
+          echo "api_image=$API_IMAGE" >> "$GITHUB_OUTPUT"
+          echo "web_image=$WEB_IMAGE" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Images"
+            echo "- api: \`$API_IMAGE\`"
+            echo "- web: \`$WEB_IMAGE\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-staging:
+    name: Deploy to staging
+    needs: images
+    if: needs.images.outputs.api_image != ''
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: staging
+      api_image: ${{ needs.images.outputs.api_image }}
+      web_image: ${{ needs.images.outputs.web_image }}
+
+  deploy-prod:
+    name: Deploy to production
+    needs: [images, deploy-staging]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: prod
+      api_image: ${{ needs.images.outputs.api_image }}
+      web_image: ${{ needs.images.outputs.web_image }}

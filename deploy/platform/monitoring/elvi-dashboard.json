@@ -1,0 +1,116 @@
+{
+  "title": "ELVI Music Studio: service overview",
+  "uid": "elvi-overview",
+  "tags": ["elvi", "slo"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "templating": {
+    "list": [
+      { "name": "datasource", "type": "datasource", "query": "prometheus", "label": "Data source" },
+      {
+        "name": "namespace", "type": "query", "label": "Environment",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": "label_values(http_server_requests_total{job=\"elvi-api\"}, namespace)",
+        "refresh": 2, "current": { "text": "elvi-prod", "value": "elvi-prod" }
+      }
+    ]
+  },
+  "panels": [
+    { "type": "row", "title": "SLOs (30 days)", "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 } },
+    {
+      "type": "stat", "title": "Availability (target 99.5%)", "gridPos": { "h": 5, "w": 6, "x": 0, "y": 1 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "decimals": 3,
+        "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "orange", "value": 0.995 }, { "color": "green", "value": 0.999 } ] } } },
+      "targets": [ { "refId": "A", "expr": "1 - (sum(increase(http_server_requests_total{job=\"elvi-api\",namespace=\"$namespace\",status_code=~\"5..\"}[30d])) / clamp_min(sum(increase(http_server_requests_total{job=\"elvi-api\",namespace=\"$namespace\"}[30d])), 1))" } ]
+    },
+    {
+      "type": "stat", "title": "Error budget remaining", "gridPos": { "h": 5, "w": 6, "x": 6, "y": 1 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "decimals": 1, "min": 0, "max": 1,
+        "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "orange", "value": 0.25 }, { "color": "green", "value": 0.5 } ] } } },
+      "targets": [ { "refId": "A", "expr": "1 - ((sum(increase(http_server_requests_total{job=\"elvi-api\",namespace=\"$namespace\",status_code=~\"5..\"}[30d])) / clamp_min(sum(increase(http_server_requests_total{job=\"elvi-api\",namespace=\"$namespace\"}[30d])), 1)) / 0.005)" } ]
+    },
+    {
+      "type": "stat", "title": "Requests under 300 ms (target 95%)", "gridPos": { "h": 5, "w": 6, "x": 12, "y": 1 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "decimals": 2,
+        "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 0.95 } ] } } },
+      "targets": [ { "refId": "A", "expr": "sum(increase(http_server_request_duration_seconds_bucket{job=\"elvi-api\",namespace=\"$namespace\",le=\"0.3\"}[30d])) / clamp_min(sum(increase(http_server_request_duration_seconds_count{job=\"elvi-api\",namespace=\"$namespace\"}[30d])), 1)" } ]
+    },
+    {
+      "type": "stat", "title": "MongoDB connected", "gridPos": { "h": 5, "w": 6, "x": 18, "y": 1 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "mappings": [ { "type": "value", "options": { "0": { "text": "DOWN", "color": "red" }, "1": { "text": "UP", "color": "green" } } } ] } },
+      "targets": [ { "refId": "A", "expr": "min(elvi_database_up{job=\"elvi-api\",namespace=\"$namespace\"})" } ]
+    },
+    { "type": "row", "title": "Traffic (RED)", "gridPos": { "h": 1, "w": 24, "x": 0, "y": 6 } },
+    {
+      "type": "timeseries", "title": "Requests per second by route", "gridPos": { "h": 8, "w": 12, "x": 0, "y": 7 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "reqps" } },
+      "targets": [ { "refId": "A", "expr": "sum by (route) (rate(http_server_requests_total{job=\"elvi-api\",namespace=\"$namespace\"}[5m]))", "legendFormat": "{{route}}" } ]
+    },
+    {
+      "type": "timeseries", "title": "Error ratio (5xx) vs SLO budget", "gridPos": { "h": 8, "w": 12, "x": 12, "y": 7 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "percentunit" } },
+      "targets": [
+        { "refId": "A", "expr": "elvi:http_errors:ratio_rate5m{namespace=\"$namespace\"}", "legendFormat": "5xx ratio (5m)" },
+        { "refId": "B", "expr": "vector(0.005)", "legendFormat": "SLO budget (0.5%)" }
+      ]
+    },
+    {
+      "type": "timeseries", "title": "Latency percentiles", "gridPos": { "h": 8, "w": 12, "x": 0, "y": 15 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.50, sum by (le) (rate(http_server_request_duration_seconds_bucket{job=\"elvi-api\",namespace=\"$namespace\"}[5m])))", "legendFormat": "p50" },
+        { "refId": "B", "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{job=\"elvi-api\",namespace=\"$namespace\"}[5m])))", "legendFormat": "p95" },
+        { "refId": "C", "expr": "histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{job=\"elvi-api\",namespace=\"$namespace\"}[5m])))", "legendFormat": "p99" }
+      ]
+    },
+    {
+      "type": "timeseries", "title": "Slowest routes (p95)", "gridPos": { "h": 8, "w": 12, "x": 12, "y": 15 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [ { "refId": "A", "expr": "topk(5, histogram_quantile(0.95, sum by (le, route) (rate(http_server_request_duration_seconds_bucket{job=\"elvi-api\",namespace=\"$namespace\"}[5m]))))", "legendFormat": "{{route}}" } ]
+    },
+    { "type": "row", "title": "Saturation", "gridPos": { "h": 1, "w": 24, "x": 0, "y": 23 } },
+    {
+      "type": "timeseries", "title": "CPU by pod (cores)", "gridPos": { "h": 8, "w": 8, "x": 0, "y": 24 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [ { "refId": "A", "expr": "sum by (pod) (rate(container_cpu_usage_seconds_total{namespace=\"$namespace\",container!=\"\"}[5m]))", "legendFormat": "{{pod}}" } ]
+    },
+    {
+      "type": "timeseries", "title": "Memory by pod", "gridPos": { "h": 8, "w": 8, "x": 8, "y": 24 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "bytes" } },
+      "targets": [ { "refId": "A", "expr": "sum by (pod) (container_memory_working_set_bytes{namespace=\"$namespace\",container!=\"\"})", "legendFormat": "{{pod}}" } ]
+    },
+    {
+      "type": "timeseries", "title": "Node.js event loop lag (p99)", "gridPos": { "h": 8, "w": 8, "x": 16, "y": 24 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [ { "refId": "A", "expr": "nodejs_eventloop_lag_p99_seconds{job=\"elvi-api\",namespace=\"$namespace\"}", "legendFormat": "{{pod}}" } ]
+    },
+    { "type": "row", "title": "Workloads", "gridPos": { "h": 1, "w": 24, "x": 0, "y": 32 } },
+    {
+      "type": "timeseries", "title": "Ready replicas vs desired", "gridPos": { "h": 8, "w": 12, "x": 0, "y": 33 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "kube_deployment_status_replicas_available{namespace=\"$namespace\"}", "legendFormat": "{{deployment}} ready" },
+        { "refId": "B", "expr": "kube_deployment_spec_replicas{namespace=\"$namespace\"}", "legendFormat": "{{deployment}} desired" }
+      ]
+    },
+    {
+      "type": "stat", "title": "Hours since last successful scheduled job", "gridPos": { "h": 8, "w": 12, "x": 12, "y": 33 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "h", "decimals": 1 } },
+      "targets": [ { "refId": "A", "expr": "(time() - kube_cronjob_status_last_successful_time{namespace=\"$namespace\"}) / 3600", "legendFormat": "{{cronjob}}" } ]
+    }
+  ]
+}

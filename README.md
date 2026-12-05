@@ -178,6 +178,16 @@ frontend/vercel.json     Vercel routing and security headers
 
 Pushing to `main` redeploys both the website and the API automatically. Health checks: `GET /healthz` (process up) and `GET /readyz` (database connected).
 
+### Containerised on Google Kubernetes Engine
+
+The same app also runs as two hardened containers on GKE:
+
+- **Infrastructure:** Terraform builds a private cluster on spot nodes, with Cloud NAT, Cloud Armor and Artifact Registry. Secrets live in Secret Manager.
+- **Pipeline:** GitHub Actions runs security and quality gates, then pushes cosign-signed images and deploys to staging, then to production after approval. A failed rollout rolls back automatically.
+- **Monitoring:** Prometheus and Grafana track SLOs, with burn-rate alerts.
+
+Architecture, costs, setup and runbook are in [docs/gke.md](docs/gke.md).
+
 ## Roadmap
 
 - Server-side pagination and search for large lists
