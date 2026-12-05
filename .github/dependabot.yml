@@ -1,5 +1,3 @@
-# Weekly update PRs for everything that is pinned: npm packages, base images (by digest),
-# GitHub Actions (by SHA) and the Terraform provider. Each PR runs the full CI gate set.
 version: 2
 
 updates:
@@ -7,6 +5,9 @@ updates:
     directory: /backend
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5
     groups:
       backend-minor-and-patch:
@@ -16,6 +17,9 @@ updates:
     directory: /frontend
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     open-pull-requests-limit: 5
     groups:
       frontend-minor-and-patch:

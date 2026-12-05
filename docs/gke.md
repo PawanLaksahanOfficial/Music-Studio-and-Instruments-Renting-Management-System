@@ -217,8 +217,8 @@ terraform output                               # used in the next steps
 
 ```bash
 for env in staging prod; do
-  read -rsp "MongoDB URI for $env: " v && printf '%s' "$v" | tr -d '\r\n' | gcloud secrets versions add "elvi-$env-mongo-uri" --data-file=- && echo
-  # tr strips \r too: on Windows, openssl ends its output with \r\n
+  read -rsp "MongoDB URI for $env: " v && printf '%s' "$v" | tr -d '[:cntrl:]' | gcloud secrets versions add "elvi-$env-mongo-uri" --data-file=- && echo
+  # tr strips control characters: \r from Windows line endings, ^V if pasted with Ctrl+V
   openssl rand -base64 48 | tr -d '\r\n' | gcloud secrets versions add "elvi-$env-jwt-secret" --data-file=-
 done
 ```
