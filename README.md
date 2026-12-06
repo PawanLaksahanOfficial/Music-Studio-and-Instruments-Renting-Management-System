@@ -12,6 +12,7 @@ A full-stack web app for running a music studio: instrument rentals with QR chec
 ![Kubernetes](https://img.shields.io/badge/Kubernetes-1.36-326CE5?logo=kubernetes&logoColor=white)
 ![Terraform](https://img.shields.io/badge/Terraform-1.16-844FBA?logo=terraform&logoColor=white)
 ![GitHub Actions](https://img.shields.io/badge/CI%2FCD-GitHub_Actions-2088FF?logo=githubactions&logoColor=white)
+![Argo CD](https://img.shields.io/badge/GitOps-Argo_CD-EF7B4D?logo=argo&logoColor=white)
 
 ## Live demo
 
@@ -95,7 +96,7 @@ The same app also runs on **Google Kubernetes Engine** at **https://gke.elvistud
 | Hosting | Vercel (website), Render (API), MongoDB Atlas (database), DigitalPlat (domain) |
 | Containers & platform | Docker (multi-stage, non-root), Google Kubernetes Engine, Kustomize, Helm, External Secrets Operator |
 | Infrastructure as code | Terraform (Google provider), GCS remote state |
-| CI/CD | GitHub Actions, Workload Identity Federation, cosign, Trivy, Checkov, gitleaks, hadolint, kubeconform, Dependabot |
+| CI/CD | GitHub Actions, Argo CD (GitOps), Workload Identity Federation, cosign, Trivy, Checkov, gitleaks, hadolint, kubeconform, Dependabot |
 | Observability | Prometheus, Grafana, Alertmanager (kube-prometheus-stack), prom-client |
 
 ## Architecture
@@ -126,6 +127,7 @@ flowchart LR
             STG["namespace elvi-staging"]
             MON["Prometheus · Grafana<br/>Alertmanager"]
             ESO["External Secrets"]
+            ARGO["Argo CD"]
         end
         NAT["Cloud NAT<br/>one static egress IP"]
         SM["Secret Manager"]
@@ -140,13 +142,17 @@ flowchart LR
     NAT --> M[("MongoDB Atlas")]
     ESO -->|Workload Identity| SM
     GH["GitHub Actions"] -->|"OIDC, no keys<br/>signed images"| AR
-    GH -->|"deploy by digest"| GKE
+    GH -->|"commit manifests<br/>pinned by digest"| GIT[("Git branches<br/>env/staging · env/prod")]
+    ARGO -->|"pull and sync"| GIT
+    ARGO --> PROD
+    ARGO --> STG
     AR --> GKE
 ```
 
 - **The same code, in containers:** the API and website run as two Docker images. The pods run as non-root on read-only filesystems, with all Linux capabilities dropped.
 - **Private by default:** the nodes have no public IPs. All outbound traffic leaves through one static NAT IP, so the MongoDB Atlas allow-list needs just one entry for the cluster. Network policies deny everything not explicitly allowed.
 - **No stored cloud keys:** GitHub Actions signs in to Google Cloud with short-lived OIDC tokens. The pods read their secrets from Secret Manager through Workload Identity, so no passwords are kept in Git, images or Terraform state.
+- **GitOps with Argo CD:** Git is the record of what runs. The pipeline commits the exact manifests for each environment to an `env/` branch, and Argo CD inside the cluster pulls and applies them, then undoes any manual change. CI can't write to the cluster at all: it can only read and run the smoke test.
 - **Scheduled jobs as Kubernetes CronJobs:** overdue checks and reminders run exactly once per schedule, however many API replicas there are.
 - **Measured:** the API exports Prometheus metrics. Grafana shows the SLOs (99.5% of requests succeed, 95% complete within 300 ms), and burn-rate alerts fire when the error budget is being used up too fast.
 
@@ -221,8 +227,8 @@ backend/Dockerfile,
 frontend/Dockerfile      container images (frontend served by nginx)
 infra/gcp/               Terraform: network, GKE, IAM, registry, secrets, budget
 deploy/k8s/              Kustomize manifests (base + staging and prod overlays)
-deploy/platform/         External Secrets, Prometheus, Grafana, alerts, dashboard
-deploy/scripts/          render, deploy, smoke test and roll back
+deploy/platform/         Argo CD, External Secrets, Prometheus, Grafana, alerts, dashboard
+deploy/scripts/          render, publish to Git, smoke test and roll back
 .github/workflows/       CI/CD pipeline
 ```
 
@@ -251,8 +257,8 @@ Every pull request and every push to `main` runs the same checks in GitHub Actio
 
 On `main` the pipeline then:
 1. **Pushes the images** with an SBOM and build provenance attached, and **signs them** with cosign.
-2. **Deploys to staging automatically.** It first checks the signatures, then applies the manifests, waits for the rollout and runs a smoke test. **If anything fails, it rolls back automatically.**
-3. **Deploys the same signed images to production** after a reviewer approves the `prod` environment.
+2. **Deploys to staging automatically.** It checks the signatures, renders the manifests and commits them to the `env/staging` branch. Argo CD syncs that commit, and the pipeline waits until it is healthy and then runs a smoke test. **If anything fails, it reverts the commit, and Argo CD rolls the cluster back.**
+3. **Deploys the same signed images to production** the same way, through `env/prod`, after a reviewer approves the `prod` environment.
 
 Images are deployed by digest, and every action and base image is pinned. Dependabot proposes weekly updates, and each update has to pass the same checks.
 
@@ -266,7 +272,7 @@ Terraform (`infra/gcp`) creates the network, the cluster, the registry, the secr
 - An audit log of payment, fee and role changes
 - Two-factor sign-in for admins
 - Browser end-to-end tests in the pipeline
-- GitOps deployment with Argo CD, and canary releases
+- Canary releases with Argo Rollouts
 - Payment links, WhatsApp reminders and an installable phone app
 
 ## Author

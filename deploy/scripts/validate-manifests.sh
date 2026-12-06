@@ -18,8 +18,16 @@ for env in staging prod; do
   echo "rendered $env: $(grep -c '^kind:' "$OUT/$env.yaml") objects"
 done
 
-docker run --rm -v "$OUT:/manifests:ro" "$KUBECONFORM_IMAGE" \
+PLATFORM="$OUT-platform"
+mkdir -p "$PLATFORM"
+# shellcheck disable=SC2016
+{ cat "$ROOT/deploy/platform/argocd/project.yaml"; echo "---"; cat "$ROOT/deploy/platform/argocd/applications.yaml"; } \
+  | GITOPS_REPO="https://github.com/example/elvi.git" envsubst '${GITOPS_REPO}' > "$PLATFORM/argocd.yaml"
+# shellcheck disable=SC2016
+GCP_PROJECT_ID="elvi-ci-check" envsubst '${GCP_PROJECT_ID}' < "$ROOT/deploy/platform/rbac-deployers.yaml" > "$PLATFORM/rbac.yaml"
+
+docker run --rm -v "$OUT:/manifests:ro" -v "$PLATFORM:/platform:ro" "$KUBECONFORM_IMAGE" \
   -strict -summary -kubernetes-version 1.34.0 \
   -schema-location default \
   -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
-  /manifests/staging.yaml /manifests/prod.yaml
+  /manifests/staging.yaml /manifests/prod.yaml /platform/argocd.yaml /platform/rbac.yaml
