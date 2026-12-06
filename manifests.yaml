@@ -1,0 +1,728 @@
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/component: api
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: elvi
+    app.kubernetes.io/part-of: elvi
+  name: elvi-api
+  namespace: elvi-staging
+---
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  annotations:
+    iam.gke.io/gcp-service-account: elvi-staging-secrets@elvi-gke-434708.iam.gserviceaccount.com
+  labels:
+    app.kubernetes.io/component: secrets
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: elvi
+    app.kubernetes.io/part-of: elvi
+  name: elvi-secrets-reader
+  namespace: elvi-staging
+---
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/component: web
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: elvi
+    app.kubernetes.io/part-of: elvi
+  name: elvi-web
+  namespace: elvi-staging
+---
+apiVersion: v1
+data:
+  APP_TIMEZONE: Asia/Colombo
+  AWS_REGION: us-east-1
+  CORS_ORIGINS: http://localhost:5173
+  CRON_ENABLED: "false"
+  DEFAULT_COUNTRY_CODE: "94"
+  LOG_LEVEL: info
+  METRICS_PORT: "9464"
+  NODE_ENV: production
+  PORT: "8080"
+  RATE_LIMIT_MAX: "1000"
+  SERVE_CLIENT: "false"
+  TRUST_PROXY: "2"
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/part-of: elvi
+  name: elvi-api-config-t5ghkhkt4b
+  namespace: elvi-staging
+---
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    cloud.google.com/neg: '{"ingress": true}'
+  labels:
+    app.kubernetes.io/component: api
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: elvi
+    app.kubernetes.io/part-of: elvi
+  name: elvi-api
+  namespace: elvi-staging
+spec:
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+  - name: metrics
+    port: 9464
+    targetPort: metrics
+  selector:
+    app.kubernetes.io/component: api
+    app.kubernetes.io/name: elvi
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    cloud.google.com/neg: '{"ingress": true}'
+  labels:
+    app.kubernetes.io/component: web
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: elvi
+    app.kubernetes.io/part-of: elvi
+  name: elvi-web
+  namespace: elvi-staging
+spec:
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+  selector:
+    app.kubernetes.io/component: web
+    app.kubernetes.io/name: elvi
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    checkov.io/skip1: CKV_K8S_11=No CPU limit on purpose. CFS throttling adds latency
+      to Node.js; the request guarantees a share and the memory limit caps the pod.
+    checkov.io/skip2: CKV_K8S_35=The app reads config from environment variables (validated
+      at startup). The Secret is synced from Secret Manager and only this namespace's
+      pods can read it.
+  labels:
+    app.kubernetes.io/component: api
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: elvi
+    app.kubernetes.io/part-of: elvi
+  name: elvi-api
+  namespace: elvi-staging
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: api
+      app.kubernetes.io/name: elvi
+  strategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: api
+        app.kubernetes.io/name: elvi
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - envFrom:
+        - configMapRef:
+            name: elvi-api-config-t5ghkhkt4b
+        - secretRef:
+            name: elvi-api-secrets
+        image: asia-south1-docker.pkg.dev/elvi-gke-434708/elvi/api@sha256:45e99bed39b498ba46c890701708c1cf8b210b8c751d2b88a94b2793f90f77b2
+        imagePullPolicy: IfNotPresent
+        lifecycle:
+          preStop:
+            exec:
+              command:
+              - sleep
+              - "5"
+        livenessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 2
+        name: api
+        ports:
+        - containerPort: 8080
+          name: http
+        - containerPort: 9464
+          name: metrics
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /readyz
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 2
+        resources:
+          limits:
+            memory: 256Mi
+          requests:
+            cpu: 50m
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        startupProbe:
+          failureThreshold: 30
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 2
+        volumeMounts:
+        - mountPath: /tmp
+          name: tmp
+      securityContext:
+        runAsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: elvi-api
+      terminationGracePeriodSeconds: 30
+      topologySpreadConstraints:
+      - labelSelector:
+          matchLabels:
+            app.kubernetes.io/component: api
+            app.kubernetes.io/name: elvi
+        maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+      volumes:
+      - emptyDir:
+          sizeLimit: 64Mi
+        name: tmp
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    checkov.io/skip1: CKV_K8S_11=No CPU limit on purpose. Throttling adds latency;
+      the request guarantees a share and the memory limit caps the pod.
+  labels:
+    app.kubernetes.io/component: web
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: elvi
+    app.kubernetes.io/part-of: elvi
+  name: elvi-web
+  namespace: elvi-staging
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: web
+      app.kubernetes.io/name: elvi
+  strategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: web
+        app.kubernetes.io/name: elvi
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - image: asia-south1-docker.pkg.dev/elvi-gke-434708/elvi/web@sha256:e384a9e3b41af8678d0c1b7d14cc7fd84e62615ccc89ea287e0c0f2a1a1e5586
+        imagePullPolicy: IfNotPresent
+        lifecycle:
+          preStop:
+            exec:
+              command:
+              - sleep
+              - "5"
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 10
+        name: web
+        ports:
+        - containerPort: 8080
+          name: http
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 5
+        resources:
+          limits:
+            memory: 64Mi
+          requests:
+            cpu: 10m
+            memory: 32Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        volumeMounts:
+        - mountPath: /tmp
+          name: tmp
+      securityContext:
+        runAsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: elvi-web
+      topologySpreadConstraints:
+      - labelSelector:
+          matchLabels:
+            app.kubernetes.io/component: web
+            app.kubernetes.io/name: elvi
+        maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+      volumes:
+      - emptyDir:
+          sizeLimit: 32Mi
+        name: tmp
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  annotations:
+    checkov.io/skip1: CKV_K8S_11=No CPU limit on purpose; the request guarantees a
+      share and the memory limit caps the pod.
+    checkov.io/skip2: CKV_K8S_35=The app reads config from environment variables (validated
+      at startup); the Secret is synced from Secret Manager and namespace-scoped.
+  labels:
+    app.kubernetes.io/component: job
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: elvi
+    app.kubernetes.io/part-of: elvi
+  name: elvi-due-reminders
+  namespace: elvi-staging
+spec:
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 900
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/component: job
+            app.kubernetes.io/name: elvi
+        spec:
+          automountServiceAccountToken: false
+          containers:
+          - command:
+            - node
+            - dist/scripts/job.js
+            - due-reminders
+            envFrom:
+            - configMapRef:
+                name: elvi-api-config-t5ghkhkt4b
+            - secretRef:
+                name: elvi-api-secrets
+            image: asia-south1-docker.pkg.dev/elvi-gke-434708/elvi/api@sha256:45e99bed39b498ba46c890701708c1cf8b210b8c751d2b88a94b2793f90f77b2
+            imagePullPolicy: IfNotPresent
+            name: job
+            resources:
+              limits:
+                memory: 192Mi
+              requests:
+                cpu: 20m
+                memory: 96Mi
+            securityContext:
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop:
+                - ALL
+              readOnlyRootFilesystem: true
+            volumeMounts:
+            - mountPath: /tmp
+              name: tmp
+          restartPolicy: Never
+          securityContext:
+            runAsGroup: 10001
+            runAsNonRoot: true
+            runAsUser: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          serviceAccountName: elvi-api
+          volumes:
+          - emptyDir:
+              sizeLimit: 16Mi
+            name: tmp
+      ttlSecondsAfterFinished: 86400
+  schedule: 0 9 * * *
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 3
+  suspend: true
+  timeZone: Asia/Colombo
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  annotations:
+    checkov.io/skip1: CKV_K8S_11=No CPU limit on purpose; the request guarantees a
+      share and the memory limit caps the pod.
+    checkov.io/skip2: CKV_K8S_35=The app reads config from environment variables (validated
+      at startup); the Secret is synced from Secret Manager and namespace-scoped.
+  labels:
+    app.kubernetes.io/component: job
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: elvi
+    app.kubernetes.io/part-of: elvi
+  name: elvi-mark-overdue
+  namespace: elvi-staging
+spec:
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 600
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/component: job
+            app.kubernetes.io/name: elvi
+        spec:
+          automountServiceAccountToken: false
+          containers:
+          - command:
+            - node
+            - dist/scripts/job.js
+            - mark-overdue
+            envFrom:
+            - configMapRef:
+                name: elvi-api-config-t5ghkhkt4b
+            - secretRef:
+                name: elvi-api-secrets
+            image: asia-south1-docker.pkg.dev/elvi-gke-434708/elvi/api@sha256:45e99bed39b498ba46c890701708c1cf8b210b8c751d2b88a94b2793f90f77b2
+            imagePullPolicy: IfNotPresent
+            name: job
+            resources:
+              limits:
+                memory: 192Mi
+              requests:
+                cpu: 20m
+                memory: 96Mi
+            securityContext:
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop:
+                - ALL
+              readOnlyRootFilesystem: true
+            volumeMounts:
+            - mountPath: /tmp
+              name: tmp
+          restartPolicy: Never
+          securityContext:
+            runAsGroup: 10001
+            runAsNonRoot: true
+            runAsUser: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          serviceAccountName: elvi-api
+          volumes:
+          - emptyDir:
+              sizeLimit: 16Mi
+            name: tmp
+      ttlSecondsAfterFinished: 86400
+  schedule: 5 * * * *
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 3
+  suspend: true
+  timeZone: Asia/Colombo
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  labels:
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/part-of: elvi
+  name: elvi-api
+  namespace: elvi-staging
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: api
+      app.kubernetes.io/name: elvi
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  labels:
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/part-of: elvi
+  name: elvi-web
+  namespace: elvi-staging
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: web
+      app.kubernetes.io/name: elvi
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  labels:
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/part-of: elvi
+  name: elvi-api
+  namespace: elvi-staging
+spec:
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+  maxReplicas: 2
+  metrics:
+  - resource:
+      name: cpu
+      target:
+        averageUtilization: 70
+        type: Utilization
+    type: Resource
+  minReplicas: 1
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: elvi-api
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  labels:
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/part-of: elvi
+  name: elvi-api-secrets
+  namespace: elvi-staging
+spec:
+  data:
+  - remoteRef:
+      key: elvi-staging-mongo-uri
+    secretKey: MONGO_URI
+  - remoteRef:
+      key: elvi-staging-jwt-secret
+    secretKey: JWT_SECRET
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: SecretStore
+    name: gcp-secret-manager
+  target:
+    creationPolicy: Owner
+    name: elvi-api-secrets
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  labels:
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/part-of: elvi
+  name: gcp-secret-manager
+  namespace: elvi-staging
+spec:
+  provider:
+    gcpsm:
+      auth:
+        workloadIdentity:
+          clusterLocation: asia-south1-a
+          clusterName: elvi-gke
+          clusterProjectID: elvi-gke-434708
+          serviceAccountRef:
+            name: elvi-secrets-reader
+      projectID: elvi-gke-434708
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  labels:
+    app.kubernetes.io/component: api
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: elvi
+    app.kubernetes.io/part-of: elvi
+  name: elvi-api
+  namespace: elvi-staging
+spec:
+  endpoints:
+  - interval: 30s
+    path: /metrics
+    port: metrics
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: api
+      app.kubernetes.io/name: elvi
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/part-of: elvi
+  name: allow-api-egress
+  namespace: elvi-staging
+spec:
+  egress:
+  - ports:
+    - port: 27017
+      protocol: TCP
+    - port: 443
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 169.254.0.0/16
+  podSelector:
+    matchExpressions:
+    - key: app.kubernetes.io/component
+      operator: In
+      values:
+      - api
+      - job
+  policyTypes:
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/part-of: elvi
+  name: allow-dns
+  namespace: elvi-staging
+spec:
+  egress:
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchExpressions:
+        - key: k8s-app
+          operator: In
+          values:
+          - kube-dns
+          - node-local-dns
+  podSelector: {}
+  policyTypes:
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/part-of: elvi
+  name: allow-lb-to-web-and-api
+  namespace: elvi-staging
+spec:
+  ingress:
+  - from:
+    - ipBlock:
+        cidr: 35.191.0.0/16
+    - ipBlock:
+        cidr: 130.211.0.0/22
+    ports:
+    - port: 8080
+      protocol: TCP
+  podSelector:
+    matchExpressions:
+    - key: app.kubernetes.io/component
+      operator: In
+      values:
+      - api
+      - web
+  policyTypes:
+  - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/part-of: elvi
+  name: allow-prometheus-scrape
+  namespace: elvi-staging
+spec:
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+    ports:
+    - port: 9464
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: api
+  policyTypes:
+  - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/environment: staging
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/part-of: elvi
+  name: default-deny-all
+  namespace: elvi-staging
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+  - Egress
