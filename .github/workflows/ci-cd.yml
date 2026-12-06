@@ -123,6 +123,9 @@ jobs:
         run: |
           helm repo add external-secrets https://charts.external-secrets.io
           helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+          helm repo add argo https://argoproj.github.io/argo-helm
+          helm template argocd argo/argo-cd --version 10.20.4 \
+            -n argocd -f deploy/platform/values/argo-cd.yaml > /dev/null
           helm template eso external-secrets/external-secrets --version 2.15.0 \
             -n external-secrets -f deploy/platform/values/external-secrets.yaml > /dev/null
           helm template kps prometheus-community/kube-prometheus-stack --version 94.5.0 \
@@ -275,7 +278,7 @@ jobs:
     needs: images
     if: needs.images.outputs.api_image != ''
     permissions:
-      contents: read
+      contents: write
       id-token: write
     uses: ./.github/workflows/deploy.yml
     with:
@@ -287,7 +290,7 @@ jobs:
     name: Deploy to production
     needs: [images, deploy-staging]
     permissions:
-      contents: read
+      contents: write
       id-token: write
     uses: ./.github/workflows/deploy.yml
     with:

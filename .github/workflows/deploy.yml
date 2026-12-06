@@ -27,7 +27,7 @@ jobs:
       group: deploy-${{ inputs.environment }}
       cancel-in-progress: false
     permissions:
-      contents: read
+      contents: write
       id-token: write
     env:
       API_IMAGE: ${{ inputs.api_image }}
@@ -77,7 +77,9 @@ jobs:
           project_id: ${{ vars.GCP_PROJECT_ID }}
           use_dns_based_endpoint: true
 
-      - name: Deploy
+      - name: Publish to env/${{ inputs.environment }} and wait for Argo CD
+        env:
+          GITOPS_TOKEN: ${{ github.token }}
         run: deploy/scripts/deploy.sh "${{ inputs.environment }}"
 
       - name: Public endpoint check

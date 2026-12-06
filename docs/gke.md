@@ -1,12 +1,13 @@
 # ELVI on Google Kubernetes Engine
 
 ELVI runs as two containers (API and web) on a small GKE cluster. Terraform builds the cloud
-side, a GitHub Actions pipeline gates, signs and deploys every change, and Prometheus and Grafana
-watch it against SLOs.
+side, a GitHub Actions pipeline gates and signs every change, Argo CD deploys it from Git, and
+Prometheus and Grafana watch it against SLOs.
 
 - [Architecture](#architecture)
 - [Cost](#cost)
 - [CI/CD pipeline](#cicd-pipeline)
+- [GitOps with Argo CD](#gitops-with-argo-cd)
 - [Security decisions](#security-decisions)
 - [Observability](#observability)
 - [First-time setup](#first-time-setup)
@@ -33,6 +34,7 @@ flowchart LR
         prom --> am["Alertmanager"]
       end
       eso["External Secrets Operator"]
+      argo["Argo CD<br/>namespace argocd"]
     end
     nat["Cloud NAT<br/>static IP elvi-nat-ip"]
   end
@@ -47,7 +49,11 @@ flowchart LR
   eso --> es
 
   gha["GitHub Actions"] -->|"OIDC → WIF<br/>push signed images"| ar["Artifact Registry"]
-  gha -->|"OIDC → WIF<br/>DNS endpoint + RBAC"| gke
+  gha -->|"commit rendered manifests"| git[("env/staging · env/prod<br/>branches")]
+  argo -->|"poll every 60 s"| git
+  argo -->|"sync, prune, self-heal"| prod
+  argo --> staging
+  gha -.->|"OIDC → WIF, read only<br/>wait for sync, smoke test"| gke
   ar --> gke
 ```
 
@@ -56,8 +62,9 @@ flowchart LR
 | Project bootstrap (project, billing link, state bucket) | `infra/gcp/bootstrap.sh` |
 | Network, NAT, GKE, IAM, WIF, registry, secrets, edge, budget | `infra/gcp/*.tf` |
 | App manifests (Kustomize base + `staging` / `prod` overlays) | `deploy/k8s/` |
-| Cluster platform: namespaces, deployer RBAC, External Secrets, Prometheus, Grafana, alerts, dashboard | `deploy/platform/` |
-| Render, deploy, smoke test, roll back | `deploy/scripts/` |
+| Cluster platform: namespaces, deployer RBAC, Argo CD, External Secrets, Prometheus, Grafana, alerts, dashboard | `deploy/platform/` |
+| Argo CD project and applications | `deploy/platform/argocd/` |
+| Render, publish to Git, wait for Argo CD, smoke test, roll back | `deploy/scripts/` |
 | Pipeline | `.github/workflows/ci-cd.yml`, `deploy.yml` |
 
 Things that changed in the app for Kubernetes:
@@ -74,13 +81,13 @@ management fee, so we pay only for what runs on it.
 
 | Item | Always on, per month |
 |---|---|
-| 2 × e2-medium **spot** nodes | ~$18 |
+| 2 to 3 × e2-medium **spot** nodes (autoscaled; the platform with Argo CD usually needs 3) | ~$18 to $27 |
 | Global load balancer (forwarding rules) | ~$18 |
 | Cloud Armor (1 policy, 5 rules) | ~$10 |
 | Cloud NAT + its static IP | ~$6 |
 | Disks (2 × 30 GB boot, 8 GB Prometheus) | ~$4 |
 | GKE management fee, logging, Secret Manager, Artifact Registry | $0 (free tiers) |
-| **Total** | **~$55, about $1.85 a day** |
+| **Total** | **~$55 to $65, about $2 a day** |
 
 To make free-trial credit last, run it in **sessions**:
 
@@ -115,12 +122,45 @@ Then, on `main` only:
 
 1. **Push.** The scanned build is pushed from the same layer cache, with an SBOM and SLSA provenance attached. Tags are immutable and unique per run.
 2. **Sign.** cosign signs both images keylessly. The signature records that *this repository's `ci-cd.yml` on `main`* built them.
-3. **Deploy to staging.** The signatures are verified first. Then `deploy.sh` renders the manifests, runs a server-side dry run, applies them, and waits for the rollout. A smoke test follows. **On any failure, both Deployments are rolled back automatically.**
-4. **Deploy to prod.** This waits for a reviewer to approve the `prod` environment, then runs the same steps plus a public HTTPS check.
+3. **Deploy to staging.** The signatures are verified first. Then `deploy.sh` renders the manifests with the image digests and commits them to the `env/staging` branch. It waits until Argo CD reports that commit as Synced and Healthy, checks the rollout, and runs a smoke test. **On any failure, it reverts the commit and waits for Argo CD to roll the cluster back.**
+4. **Deploy to prod.** This waits for a reviewer to approve the `prod` environment, then runs the same steps through `env/prod`, plus a public HTTPS check.
 
 Images are deployed **by digest**, never by tag. Every action is pinned to a commit SHA and
 every scanner image to a digest. Dependabot opens weekly PRs to update them, and the npm
 packages, base images and Terraform provider.
+
+## GitOps with Argo CD
+
+Argo CD runs inside the cluster and pulls changes from Git. Nothing outside the cluster
+applies manifests.
+
+- **Rendered manifests on environment branches.** `env/staging` and `env/prod` each hold one
+  file, `manifests.yaml`: the Kustomize overlay rendered with the signed image digests. Each
+  commit links to its source commit and pipeline run. `git log env/prod` is the deployment history,
+  and the diff of each commit shows exactly what changed in the cluster.
+- **Two Applications** (`elvi-staging`, `elvi-prod`) in the `elvi` AppProject:
+  - **Automated sync:** a new commit is applied within about a minute.
+  - **Prune:** objects deleted from Git are deleted from the cluster, after the rest has synced.
+  - **Self-heal:** a manual `kubectl edit` is reverted.
+  - **Replicas:** the API's replica count is ignored in the diff, so Argo CD doesn't fight the HorizontalPodAutoscaler.
+- **The AppProject is the guard rail.** It allows only this repository as a source, only the
+  two app namespaces as destinations, no cluster-scoped objects and only the 15 kinds the app
+  uses. A bad manifest can't create a ClusterRole or touch another namespace.
+- **Promotion is a Git commit.** Prod changes only when the approved `prod` job commits to
+  `env/prod`. The images are the same ones staging tested.
+- **Rollback is a Git commit too.** A failed deploy is reverted on the branch, and Argo CD
+  syncs the revert. To roll back by hand, revert the last commit on `env/prod`.
+- **Diffing** is server-side, so defaults added by the API server and by CRDs don't show as drift.
+
+Argo CD is not exposed publicly, and its own pods have a default-deny ingress policy:
+
+```bash
+kubectl -n argocd port-forward svc/argocd-server 8443:443     # https://localhost:8443, user admin
+kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d
+kubectl -n argocd get applications                            # sync and health at a glance
+```
+
+Change the admin password after the first sign-in, then delete `argocd-initial-admin-secret`.
 
 ## Security decisions
 
@@ -128,7 +168,7 @@ packages, base images and Terraform provider.
 - **Three CI identities, each with one job.**
   - `elvi-ci-pusher` can push images, and only from `refs/heads/main`.
   - `elvi-deploy-staging` and `elvi-deploy-prod` can each be assumed only by a job in the matching GitHub environment.
-  - In Kubernetes, each deployer is bound to its own namespace. It can't read Secrets or change RBAC.
+  - In Kubernetes, each deployer is **read-only** in its own namespace: it can watch the rollout, read logs and port-forward for the smoke test, and read its own Argo CD Application. It can't create, change or delete anything, read Secrets or change RBAC. Deploying means committing to Git, which Argo CD then applies.
 - **Control plane.** CI reaches it through the DNS endpoint, which checks IAM on every request, so no runner IPs are allow-listed. The IP endpoint accepts only `master_authorized_cidrs` (empty by default).
 - **Private nodes.**
   - All outbound traffic leaves through one NAT IP, the only entry on the Atlas allow-list.
@@ -175,6 +215,7 @@ Atlas password and the JWT secret, and use only the new values in Secret Manager
   - Crash loops.
   - Autoscaler at maximum.
   - Failed or missing CronJob runs.
+  - An Argo CD application out of sync for 15 minutes, or unhealthy for 10.
 - **Grafana.** The "ELVI overview" dashboard is loaded automatically. It shows SLO stats, error-budget burn, RED panels, saturation (CPU, memory, event-loop lag) and workloads.
 
 ```bash
@@ -263,13 +304,18 @@ certificate turns active within about an hour of the record resolving.
 
 | Task | How |
 |---|---|
-| Roll back | `kubectl -n elvi-prod rollout undo deployment/elvi-api` (and/or `elvi-web`). Or open an earlier successful run and use "Re-run this job" on its deploy job: it redeploys that run's signed digests. |
+| Roll back | Revert the last commit on `env/prod` (`git revert` and push, or in the GitHub UI) and Argo CD syncs it. Or open an earlier successful run and use "Re-run this job" on its deploy job: it commits that run's signed digests again. Don't use `kubectl rollout undo`, because self-heal puts Git's version back. |
+| See what's deployed | `git log origin/env/prod`, or `kubectl -n argocd get applications` |
 | Rotate a secret | `gcloud secrets versions add …`. External Secrets picks it up within an hour, or force a sync with `kubectl -n elvi-prod annotate externalsecret elvi-api-secrets force-sync=$(date +%s) --overwrite`. Then `kubectl -n elvi-prod rollout restart deployment/elvi-api`. |
 | Run a job now | `kubectl -n elvi-prod create job --from=cronjob/elvi-mark-overdue manual-$(date +%s)` |
 | Enforce the WAF | Set `waf_preview = false`, then `terraform apply` |
 | Pause or resume | `infra/gcp/teardown.sh pause`; later `terraform apply` + `deploy/platform/install.sh` + re-run the pipeline |
 
 Staging CronJobs are suspended, so staging never sends real reminder emails or SMS.
+
+Manual `kubectl` changes to objects Argo CD manages (Deployments, Services, CronJobs and so on)
+are reverted within a minute. Make lasting changes in `deploy/k8s/` and let the pipeline ship
+them. One-off Jobs, restarts and secret syncs are fine, because Argo CD doesn't track them.
 
 ## Runbook
 

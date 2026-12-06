@@ -1,0 +1,71 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: elvi-staging
+  namespace: argocd
+spec:
+  project: elvi
+  source:
+    repoURL: ${GITOPS_REPO}
+    targetRevision: env/staging
+    path: .
+    directory:
+      include: manifests.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: elvi-staging
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      name: elvi-api
+      jsonPointers:
+        - /spec/replicas
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - PruneLast=true
+      - RespectIgnoreDifferences=true
+    retry:
+      limit: 3
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 2m
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: elvi-prod
+  namespace: argocd
+spec:
+  project: elvi
+  source:
+    repoURL: ${GITOPS_REPO}
+    targetRevision: env/prod
+    path: .
+    directory:
+      include: manifests.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: elvi-prod
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      name: elvi-api
+      jsonPointers:
+        - /spec/replicas
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - PruneLast=true
+      - RespectIgnoreDifferences=true
+    retry:
+      limit: 3
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 2m

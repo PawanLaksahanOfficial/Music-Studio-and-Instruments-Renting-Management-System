@@ -122,3 +122,19 @@ spec:
             severity: warning
           annotations:
             summary: "The hourly overdue-rentals job hasn't succeeded for over 3 hours"
+        - alert: ElviArgoAppOutOfSync
+          expr: argocd_app_info{name=~"elvi-.*", sync_status!="Synced"} == 1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Argo CD application {{ $labels.name }} has been {{ $labels.sync_status }} for 15 minutes"
+            description: "Check the application in Argo CD and the latest commit on its env branch."
+        - alert: ElviArgoAppUnhealthy
+          expr: argocd_app_info{name=~"elvi-.*", health_status!~"Healthy|Progressing"} == 1
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Argo CD application {{ $labels.name }} is {{ $labels.health_status }}"
+            description: "kubectl -n argocd get application {{ $labels.name }} -o yaml"

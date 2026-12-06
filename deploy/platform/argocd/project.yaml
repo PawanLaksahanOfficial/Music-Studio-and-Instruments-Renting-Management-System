@@ -1,0 +1,52 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: elvi
+  namespace: argocd
+spec:
+  description: ELVI staging and production
+  sourceRepos:
+    - ${GITOPS_REPO}
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: elvi-staging
+    - server: https://kubernetes.default.svc
+      namespace: elvi-prod
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - group: ""
+      kind: ConfigMap
+    - group: ""
+      kind: Service
+    - group: ""
+      kind: ServiceAccount
+    - group: apps
+      kind: Deployment
+    - group: batch
+      kind: CronJob
+    - group: autoscaling
+      kind: HorizontalPodAutoscaler
+    - group: policy
+      kind: PodDisruptionBudget
+    - group: networking.k8s.io
+      kind: NetworkPolicy
+    - group: networking.k8s.io
+      kind: Ingress
+    - group: external-secrets.io
+      kind: ExternalSecret
+    - group: external-secrets.io
+      kind: SecretStore
+    - group: monitoring.coreos.com
+      kind: ServiceMonitor
+    - group: networking.gke.io
+      kind: ManagedCertificate
+    - group: networking.gke.io
+      kind: FrontendConfig
+    - group: cloud.google.com
+      kind: BackendConfig
+  orphanedResources:
+    warn: true
+    ignore:
+      - kind: Secret
+      - kind: ConfigMap
+        name: kube-root-ca.crt
