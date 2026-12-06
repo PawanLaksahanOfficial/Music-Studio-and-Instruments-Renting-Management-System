@@ -9,6 +9,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SOURCE_SHA="${GITHUB_SHA:-$(git -C "$ROOT" rev-parse HEAD)}"
 RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}"
 SYNC_TIMEOUT="${SYNC_TIMEOUT:-720}"
+DEGRADED_GRACE="${DEGRADED_GRACE:-90}"
 
 export GIT_AUTHOR_NAME="github-actions[bot]" GIT_COMMITTER_NAME="github-actions[bot]"
 export GIT_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
@@ -34,7 +35,7 @@ app_state() {
 }
 
 wait_for_sync() {
-  local target="$1" deadline=$((SECONDS + SYNC_TIMEOUT)) last="" rev sync health phase oprev
+  local target="$1" deadline=$((SECONDS + SYNC_TIMEOUT)) last="" degraded_since="" rev sync health phase oprev
   echo "==> Waiting for Argo CD to sync $APP to ${target:0:7}"
   while (( SECONDS < deadline )); do
     IFS='|' read -r rev sync health phase oprev <<<"$(app_state)"
@@ -50,8 +51,14 @@ wait_for_sync() {
         return 0
       fi
       if [[ "$health" == "Degraded" && "$phase" == "Succeeded" ]]; then
-        echo "::error::$APP is Degraded after syncing ${target:0:7}" >&2
-        return 1
+        degraded_since="${degraded_since:-$SECONDS}"
+        if (( SECONDS - degraded_since >= DEGRADED_GRACE )); then
+          echo "::error::$APP has been Degraded for ${DEGRADED_GRACE}s after syncing ${target:0:7}" >&2
+          kubectl -n argocd get applications.argoproj.io "$APP" -o jsonpath='{range .status.resources[?(@.health.status=="Degraded")]}{.kind}/{.name}: {.health.message}{"\n"}{end}' >&2 || true
+          return 1
+        fi
+      else
+        degraded_since=""
       fi
     fi
     local now="revision=${rev:0:7} sync=${sync:-?} health=${health:-?} operation=${phase:-none}"
