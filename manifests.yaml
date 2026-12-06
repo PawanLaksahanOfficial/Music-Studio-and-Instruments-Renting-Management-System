@@ -153,7 +153,7 @@ spec:
             name: elvi-api-config-t5ghkhkt4b
         - secretRef:
             name: elvi-api-secrets
-        image: asia-south1-docker.pkg.dev/elvi-gke-434708/elvi/api@sha256:45e99bed39b498ba46c890701708c1cf8b210b8c751d2b88a94b2793f90f77b2
+        image: asia-south1-docker.pkg.dev/elvi-gke-434708/elvi/api@sha256:9e8541343814b351185fe905d84a671d80d43d80548563c2133a2714f471713f
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -257,7 +257,7 @@ spec:
     spec:
       automountServiceAccountToken: false
       containers:
-      - image: asia-south1-docker.pkg.dev/elvi-gke-434708/elvi/web@sha256:e384a9e3b41af8678d0c1b7d14cc7fd84e62615ccc89ea287e0c0f2a1a1e5586
+      - image: asia-south1-docker.pkg.dev/elvi-gke-434708/elvi/web@sha256:3c12004b8acb0dfd1caa24e1069a08e7e7528a8d06e6c4f0fef9f1ecbc3210cd
         imagePullPolicy: IfNotPresent
         lifecycle:
           preStop:
@@ -354,7 +354,7 @@ spec:
                 name: elvi-api-config-t5ghkhkt4b
             - secretRef:
                 name: elvi-api-secrets
-            image: asia-south1-docker.pkg.dev/elvi-gke-434708/elvi/api@sha256:45e99bed39b498ba46c890701708c1cf8b210b8c751d2b88a94b2793f90f77b2
+            image: asia-south1-docker.pkg.dev/elvi-gke-434708/elvi/api@sha256:9e8541343814b351185fe905d84a671d80d43d80548563c2133a2714f471713f
             imagePullPolicy: IfNotPresent
             name: job
             resources:
@@ -431,7 +431,7 @@ spec:
                 name: elvi-api-config-t5ghkhkt4b
             - secretRef:
                 name: elvi-api-secrets
-            image: asia-south1-docker.pkg.dev/elvi-gke-434708/elvi/api@sha256:45e99bed39b498ba46c890701708c1cf8b210b8c751d2b88a94b2793f90f77b2
+            image: asia-south1-docker.pkg.dev/elvi-gke-434708/elvi/api@sha256:9e8541343814b351185fe905d84a671d80d43d80548563c2133a2714f471713f
             imagePullPolicy: IfNotPresent
             name: job
             resources:
